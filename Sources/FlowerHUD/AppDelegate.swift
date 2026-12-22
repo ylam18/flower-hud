@@ -6,12 +6,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = PresetStore.shared
     private var triggerMonitor: TriggerMonitor!
     private var flowerController: FlowerController!
-    private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem!
     private var cancellables = Set<AnyCancellable>()
     private var accessibilityPoll: Timer?
-    private let accessibilityPrompt = AccessibilityPromptController()
-    private let onboarding = OnboardingController()
+    private lazy var settings = SettingsPresenter(store: store, actions: SettingsActions(
+        trusted: { Accessibility.isTrusted }, previews: { ScreenRecording.isGranted },
+        openAccessibility: Accessibility.openSettings, openRecording: ScreenRecording.openSettings,
+        relaunch: AppRelauncher.relaunch, completed: { OnboardingController.hasCompleted },
+        complete: OnboardingController.markCompleted, loginEnabled: { LoginItem.isEnabled },
+        setLogin: LoginItem.setEnabled, quit: { NSApp.terminate(nil) },
+        logo: NSApp.applicationIconImage, catalog: .installed(includeUser: true)))
+    private var accessibilityPrompt: AccessibilityPromptController { settings.prompt }
+    private var onboarding: OnboardingController { settings.onboarding }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpStatusItem()
@@ -50,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Accessibility.register()
         }
 
-        if !OnboardingController.hasCompleted {
+        if !onboarding.hasCompleted {
             // First run: the full guided checklist (Accessibility + Screen Recording).
             onboarding.show()
         } else if !trusted {
@@ -111,40 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Flower", action: nil, keyEquivalent: "").isEnabled = false
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
-        menu.addItem(withTitle: "Accessibility…", action: #selector(openAccessibility), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Flower", action: #selector(quit), keyEquivalent: "q").target = self
-        statusItem.menu = menu
-    }
-
-    @objc private func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        if let win = settingsWindow {
-            win.makeKeyAndOrderFront(nil)
-            return
-        }
-        let view = SettingsView(store: store)
-        let hosting = NSHostingController(rootView: view)
-        let win = NSWindow(contentViewController: hosting)
-        win.title = "Flower Settings"
-        win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(NSSize(width: 480, height: 420))
-        win.center()
-        win.isReleasedWhenClosed = false
-        settingsWindow = win
-        win.makeKeyAndOrderFront(nil)
-    }
-
-    @objc private func openAccessibility() {
-        Accessibility.openSettings()
-    }
-
-    @objc private func quit() {
-        NSApp.terminate(nil)
+        statusItem.menu = settings.menu
     }
 
     private func presentAlert(title: String, message: String) {

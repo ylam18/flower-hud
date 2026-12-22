@@ -5,8 +5,8 @@ and a radial "flower" of app icons fans out around your cursor. Move toward an a
 **release** to open it — Flower brings the app's existing window forward, or launches it
 fresh if it isn't running.
 
-By default the flower shows the apps pinned to your **Dock**. A settings window lets you build
-a **custom preset** and rebind the trigger.
+Flower follows your **Dock** until you edit **Settings → Items**. Your first edit saves the
+list you see. Changes in Flower leave your Dock alone.
 
 ## Download & install
 
@@ -55,10 +55,16 @@ For Intel: `ARCH=x86_64 ./build.sh`. To rebuild the shareable `Flower.zip` (univ
 
 ## Settings
 
-- **General** — rebind the trigger (any key or mouse button), check Accessibility status,
-  toggle launch-at-login.
-- **Apps** — choose the source: **Dock apps** (default, read live) or a **Custom preset** you
-  build by adding apps from `/Applications` (reorder by dragging, remove with Delete).
+- **General** — record and confirm a key or mouse button, set login behavior and check access.
+  Accessibility is required. Screen Recording is optional for previews.
+- **Items** — search **Add Apps…**, select across searches and press **⌘Return** to add in
+  selection order. Use the arrow keys and Return to select, or drop a local app into the picker.
+  **Add Command…** adds a link, file or folder, system action or script. Links can target any app.
+  Drag to reorder or use Option–Up/Down. Delete removes the selected item.
+- Clearing the list keeps it empty until you add something or choose **Copy from Dock**.
+  Older empty presets start following the Dock when you first open Items and Dock apps are
+  available. If an older preset was inactive, use **Review saved items…** to import it.
+- **Theme** — choose the look of the ring for its next opening.
 
 ## How it works
 
@@ -68,7 +74,7 @@ For Intel: `ARCH=x86_64 ./build.sh`. To rebuild the shareable `Flower.zip` (univ
 | Global trigger (mouse **or** key) | one `CGEventTap` (`Sources/FlowerHUD/Trigger`) — needs Accessibility |
 | Overlay at the cursor | non-activating, transparent `NSPanel` (`Sources/FlowerHUD/Flower`) |
 | Petal selection | computed from cursor angle/distance, not hover — works through a click-through panel |
-| App list | live Dock read (`Apps/DockReader`) or a custom preset (`Apps/PresetStore`) |
+| App list | Dock order until first edit, then the saved Items list (`Apps/PresetStore`) |
 | Launch / switch | `NSWorkspace.openApplication` (`Apps/AppLauncher`) |
 
 ## Notes & limitations
@@ -83,7 +89,7 @@ For Intel: `ARCH=x86_64 ./build.sh`. To rebuild the shareable `Flower.zip` (univ
 - **Trigger choice matters.** The bound key/button is *consumed* while held (so it doesn't also
   type or click). Avoid binding a primary mouse button or a common typing key — a side button or
   an unused key is ideal.
-- **Dock reading is best-effort** (no public API). If it ever comes back empty, switch to a
-  custom preset.
+- **Dock reading is best-effort** (no public API). If it comes back empty, retry in Items
+  or add apps and commands manually.
 - Building uses `swiftc` directly because SwiftPM's manifest API doesn't link under Command Line
   Tools alone. `Package.swift` is kept for opening the project in full Xcode later.

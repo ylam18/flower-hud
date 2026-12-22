@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 /// Sheet for adding or editing a command petal (open link / open file / system action / script).
 struct CommandEditor: View {
@@ -21,7 +20,10 @@ struct CommandEditor: View {
 
     private let editingID: UUID
     private let isNew: Bool
-    private let onSave: (PetalItem) -> Void
+    private let source: AppCatalog.Source
+    private let onSave: ((PetalItem) -> Bool)?
+    @State private var picker: AppPicker?
+    @State private var saveFailed = false
 
     @State private var type: CommandType
     @State private var name: String
@@ -38,7 +40,8 @@ struct CommandEditor: View {
     @State private var scriptKind: ScriptKind
     @State private var scriptSource: String
 
-    init(item: PetalItem?, onSave: @escaping (PetalItem) -> Void) {
+    init(item: PetalItem?, source: AppCatalog.Source, onSave: ((PetalItem) -> Bool)?) {
+        self.source = source
         self.onSave = onSave
         self.editingID = item?.id ?? UUID()
         self.isNew = item == nil
@@ -93,12 +96,20 @@ struct CommandEditor: View {
             .formStyle(.grouped)
 
             HStack {
+                if saveFailed || onSave == nil {
+                    Text("Couldn’t save. Copy your edits before closing.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(isNew ? "Add" : "Save", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!isValid)
+                if onSave == nil {
+                    Button("Discard") { dismiss() }
+                } else {
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button(isNew ? "Add" : "Save", action: save)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!isValid)
+                }
             }
             .padding()
         }
@@ -113,10 +124,18 @@ struct CommandEditor: View {
             Toggle("Open in a specific app", isOn: $openInApp)
             if openInApp {
                 HStack {
-                    Text(targetApp?.name ?? "No app chosen")
+                    Text(targetApp?.name ?? "No app chosen").lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(targetApp == nil ? .secondary : .primary)
                     Spacer()
-                    Button("Choose App…", action: chooseApp)
+                    Button("Choose App…") {
+                        picker = AppPicker(source: source, mode: .target) { choice in
+                            targetApp = choice.first
+                            return true
+                        }
+                    }
+                    .popover(item: $picker, arrowEdge: .bottom) { choice in
+                        AppPickerView(picker: choice) { picker = nil }
+                    }
                 }
             }
         }
@@ -161,7 +180,7 @@ struct CommandEditor: View {
 
     private var isValid: Bool {
         switch type {
-        case .openURL:      return normalizedURL(from: urlString) != nil
+        case .openURL:      return normalizedURL(from: urlString) != nil && (!openInApp || targetApp != nil)
         case .openPath:     return pathURL != nil
         case .systemAction: return true
         case .runScript:    return !scriptSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -202,8 +221,8 @@ struct CommandEditor: View {
             action: action,
             symbolName: symbol.isEmpty ? nil : symbol
         )
-        onSave(item)
-        dismiss()
+        if onSave?(item) == true { dismiss() }
+        else { saveFailed = true }
     }
 
     /// Accepts schemeful URLs (web or app deep links); prepends https:// for bare hosts.
@@ -212,18 +231,6 @@ struct CommandEditor: View {
         guard !trimmed.isEmpty else { return nil }
         if let url = URL(string: trimmed), url.scheme != nil { return url }
         return URL(string: "https://\(trimmed)")
-    }
-
-    private func chooseApp() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.application]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        if panel.runModal() == .OK, let url = panel.url {
-            targetApp = AppItem(url: url)
-        }
     }
 
     private func choosePath() {

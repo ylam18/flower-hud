@@ -1,103 +1,81 @@
 import AppKit
 import SwiftUI
-import CoreGraphics
 
-/// A button that, while "recording", captures the next key press or mouse-button press
-/// (including side buttons). The captured value is held as `pending` and only applied to
-/// the bound `trigger` once the user presses Confirm. Left and right mouse buttons are
-/// rejected — they're primary buttons and would be unusable if bound.
+/// A capture remains local to General until the user confirms it.
+final class RecorderModel: ObservableObject {
+    @Published private(set) var recording = false
+    @Published private(set) var pending: Trigger?
+    @Published private(set) var rejection: String?
+    private var monitor: Any?
+
+    func start() {
+        cancel()
+        recording = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.recording, self.monitor == nil else { return }
+            let events: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+            self.monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+                guard let self, self.recording else { return event }
+                if event.type == .keyDown {
+                    self.receive(.keyboard(keyCode: event.keyCode,
+                                           modifiers: UInt64(event.modifierFlags.rawValue) & Trigger.modifierMask))
+                } else {
+                    self.receive(.mouse(button: event.buttonNumber))
+                }
+                return nil
+            }
+        }
+    }
+
+    func receive(_ input: Trigger) {
+        guard recording else { return }
+        switch input {
+        case .keyboard(53, _): cancel()
+        case .mouse(0), .mouse(1):
+            rejection = "Use a side button or key. Escape cancels."
+        default:
+            cancel()
+            pending = input
+        }
+    }
+
+    func confirm(in store: PresetStore) {
+        if let pending { store.setTrigger(pending) }
+        cancel()
+    }
+
+    func cancel() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recording = false
+        pending = nil
+        rejection = nil
+    }
+}
+
 struct TriggerRecorder: View {
-    @Binding var trigger: Trigger
-    @State private var recording = false
-    /// A captured-but-not-yet-confirmed trigger. Discarded if the user navigates away.
-    @State private var pending: Trigger?
-    /// A transient hint shown when the user presses a disallowed button.
-    @State private var rejection: String?
-    @State private var monitors: [Any] = []
-
-    /// The value shown on the record button: a pending capture, else the live binding.
-    private var displayed: Trigger { pending ?? trigger }
+    @ObservedObject var model: RecorderModel
+    @ObservedObject var store: PresetStore
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack {
-                Button(action: toggle) {
-                    Text(recording ? "Press any key or mouse button…" : displayed.displayName)
-                        .frame(minWidth: 200)
-                }
-                .buttonStyle(.bordered)
-                .tint(recording ? .red : nil)
-
-                Button("Confirm", action: confirm)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(pending == nil || pending == trigger)
-            }
-            if let rejection {
-                Text(rejection)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        }
-        .onDisappear(perform: stop)
-    }
-
-    private func toggle() {
-        if recording { stop() } else { start() }
-    }
-
-    private func confirm() {
-        if let pending { trigger = pending }
-        self.pending = nil
-        rejection = nil
-    }
-
-    private func start() {
-        recording = true
-        rejection = nil
-        // Defer install by one tick so the click that started recording isn't captured.
-        DispatchQueue.main.async {
-            let events: NSEvent.EventTypeMask = [
-                .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown
-            ]
-            let local = NSEvent.addLocalMonitorForEvents(matching: events) { event in
-                switch event.type {
-                case .keyDown:
-                    // Escape cancels without capturing.
-                    if event.keyCode == 53 { self.stop(); return nil }
-                    self.pending = .keyboard(keyCode: event.keyCode,
-                                             modifiers: self.cgFlags(from: event.modifierFlags))
-                    self.rejection = nil
-                    self.stop()
-                    return nil // swallow the recording event
-                case .leftMouseDown, .rightMouseDown:
-                    // Primary buttons can't be bound — swallow the click and keep recording.
-                    self.rejection = "The left and right mouse buttons can’t be used. Try a side button or a key."
-                    return nil
-                case .otherMouseDown:
-                    self.pending = .mouse(button: event.buttonNumber)
-                    self.rejection = nil
-                    self.stop()
-                    return nil
-                default:
-                    return event
+                Button(model.recording ? "Press a button or key…" : (model.pending ?? store.trigger).displayName,
+                       action: model.start)
+                    .buttonStyle(FlowerButton())
+                    .help("Record a shortcut. Press Escape to cancel.")
+                if let pending = model.pending {
+                    Button("Cancel", action: model.cancel).keyboardShortcut(.cancelAction)
+                    Button("Confirm") { model.confirm(in: store) }
+                        .disabled(pending == store.trigger)
                 }
             }
-            if let local { self.monitors.append(local) }
+            if let rejection = model.rejection {
+                Text(rejection).font(.caption).foregroundStyle(.secondary)
+            } else if model.recording {
+                Text("Escape cancels.").font(.caption).foregroundStyle(.secondary)
+            }
         }
-    }
-
-    private func stop() {
-        recording = false
-        for m in monitors { NSEvent.removeMonitor(m) }
-        monitors.removeAll()
-    }
-
-    private func cgFlags(from flags: NSEvent.ModifierFlags) -> UInt64 {
-        var raw: UInt64 = 0
-        if flags.contains(.command) { raw |= CGEventFlags.maskCommand.rawValue }
-        if flags.contains(.shift) { raw |= CGEventFlags.maskShift.rawValue }
-        if flags.contains(.control) { raw |= CGEventFlags.maskControl.rawValue }
-        if flags.contains(.option) { raw |= CGEventFlags.maskAlternate.rawValue }
-        return raw
+        .onDisappear(perform: model.cancel)
     }
 }

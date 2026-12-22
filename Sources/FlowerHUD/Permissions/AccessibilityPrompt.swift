@@ -1,65 +1,48 @@
 import AppKit
 import SwiftUI
 
-/// An app-controlled window that asks the user to grant Accessibility access.
-///
-/// Unlike the system `AXIsProcessTrustedWithOptions` prompt — which macOS leaves on
-/// screen even after access is granted — this window can be closed programmatically,
-/// so it disappears the moment the grant lands.
-///
-/// Only ever driven from the main thread (app launch + the main run-loop poll timer).
-final class AccessibilityPromptController {
-    private var window: NSWindow?
+/// Returning users only. The existing Accessibility poll dismisses this window.
+final class AccessibilityPromptController: NSObject, NSWindowDelegate {
+    private(set) var window: NSWindow?
+    private let actions: SettingsActions
 
-    var isShowing: Bool { window != nil }
+    init(actions: SettingsActions) { self.actions = actions }
 
     func show() {
-        if let window {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
+        if window == nil {
+            let view = AccessibilityPromptView(actions: actions) { [weak self] in self?.dismiss() }
+            let win = setupWindow("Enable Accessibility", view: view)
+            win.delegate = self
+            window = win
         }
-
-        let hosting = NSHostingController(
-            rootView: AccessibilityPromptView(openSettings: { Accessibility.openSettings() })
-        )
-        let win = NSWindow(contentViewController: hosting)
-        win.title = "Enable Accessibility Access"
-        win.styleMask = [.titled, .closable]
-        win.isReleasedWhenClosed = false
-        win.level = .floating
-        win.center()
-        window = win
-
-        win.makeKeyAndOrderFront(nil)
+        window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func dismiss() {
-        window?.close()
-        window = nil
-    }
+    func dismiss() { window?.close() }
+    func windowWillClose(_ notification: Notification) { window = nil }
 }
 
 private struct AccessibilityPromptView: View {
-    let openSettings: () -> Void
+    let actions: SettingsActions
+    let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 38))
-                .foregroundStyle(.orange)
-            Text("Enable Accessibility Access")
-                .font(.headline)
-            Text("Flower needs Accessibility access to detect your trigger. Open System Settings, then turn on Flower under Privacy & Security ▸ Accessibility.\n\nThis window closes itself as soon as access is granted — no need to relaunch.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        VStack(alignment: .leading, spacing: 18) {
+            SetupHeader(actions: actions, title: "Enable Accessibility")
+            Text("Turn on Flower in System Settings so your shortcut works again.")
+                .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Open System Settings", action: openSettings)
-                .keyboardShortcut(.defaultAction)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                Button("Open Settings…", action: actions.openAccessibility)
+                    .keyboardShortcut(.defaultAction).buttonStyle(FlowerButton())
+            }
         }
-        .padding(28)
-        .frame(width: 420)
+        .padding(.horizontal, 22)
+        .padding(.bottom, 22)
+        .frame(width: 454)
+        .background(Color(nsColor: .textBackgroundColor))
     }
 }
