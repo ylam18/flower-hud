@@ -1,105 +1,111 @@
 import AppKit
 import ApplicationServices
-import CoreGraphics
 import ScreenCaptureKit
 
-/// Renders a bitmap thumbnail of a specific open window, for the hover preview shown over the
-/// drill-down sub-ring.
-///
-/// The sub-ring identifies windows by `AXUIElement` (see `WindowEnumerator`), but the image APIs
-/// address windows by `CGWindowID`, so we bridge the two with the private `_AXUIElementGetWindow`.
-/// Capturing pixels needs the **Screen Recording** TCC permission — separate from the Accessibility
-/// grant the trigger tap already relies on, and (a macOS quirk) newly granted the app usually has to
-/// be relaunched before it takes effect.
-///
-/// On macOS 14+ we use **ScreenCaptureKit** (`SCScreenshotManager`) — the legacy
-/// `CGWindowListCreateImage` is deprecated and, on macOS 15+, effectively returns nothing for other
-/// apps' windows, so it survives only as the pre-14 fallback.
 enum WindowCapture {
-    /// Asynchronously produce a best-effort thumbnail of `element`, calling `completion` with the
-    /// image — or `nil` when it can't be captured (permission not yet granted/effective, or the
-    /// window is minimized/off-screen and has no on-screen image). `completion` may run on a
-    /// background thread; the caller hops back to the main thread.
-    static func image(for element: AXUIElement, completion: @escaping (NSImage?) -> Void) {
-        guard hasScreenRecordingAccess() else { completion(nil); return }
-        guard let windowID = windowID(for: element) else { completion(nil); return }
+    struct Thumbnail {
+        let pixels: CGImage
+        let points: CGSize
+    }
 
-        if #available(macOS 14.0, *) {
-            captureViaScreenCaptureKit(windowID: windowID, completion: completion)
-        } else {
-            completion(legacyImage(windowID: windowID))
+    struct Surface {
+        let points: CGSize
+        let scale: CGFloat
+        let capture: (SCStreamConfiguration) async throws -> CGImage
+    }
+
+    /// OS boundaries only. Both capture paths use the same permission and sizing policy.
+    struct Source {
+        var permitted: () -> Bool = CGPreflightScreenCaptureAccess
+        var request: () -> Bool = CGRequestScreenCaptureAccess
+        var windowID: (AXUIElement) -> CGWindowID? = { element in
+            var id = CGWindowID(0)
+            guard _AXUIElementGetWindow(element, &id) == .success, id != 0 else { return nil }
+            return id
+        }
+        var surface: ((CGWindowID) async throws -> Surface?)? = {
+            if #available(macOS 14, *) { return shareableWindow }
+            return nil
+        }()
+        var legacy: (CGWindowID) -> CGImage? = { id in
+            CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .nominalResolution])
+        }
+        var reportFailure: (NSError) -> Void = { error in
+            NSLog("FlowerHUD: ScreenCaptureKit window capture failed (%@ %ld)", error.domain, error.code)
         }
     }
 
-    // MARK: - ScreenCaptureKit (macOS 14+)
+    /// Runs on the capture worker. No image or shareable-window list is kept here.
+    static func image(for element: AXUIElement, scale: CGFloat, source: Source = Source()) async -> Thumbnail? {
+        guard !Task.isCancelled else { return nil }
+        guard source.permitted() else {
+            // Preserve the original one-time system prompt on an eligible hover.
+            if !Task.isCancelled { _ = source.request() }
+            return nil
+        }
+        guard !Task.isCancelled, let id = source.windowID(element), id != 0 else { return nil }
 
-    @available(macOS 14.0, *)
-    private static func captureViaScreenCaptureKit(windowID: CGWindowID,
-                                                   completion: @escaping (NSImage?) -> Void) {
-        Task {
+        let pixels: CGImage
+        let points: CGSize
+        if let lookup = source.surface {
             do {
-                // `onScreenWindowsOnly: true` also drops minimized windows — fine, they have no
-                // capturable image and we intend to show no preview for them.
-                let content = try await SCShareableContent.excludingDesktopWindows(
-                    false, onScreenWindowsOnly: true)
-                guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-                    completion(nil)
-                    return
-                }
-
-                let filter = SCContentFilter(desktopIndependentWindow: window)
+                guard let surface = try await lookup(id), !Task.isCancelled,
+                      let fit = fitted(surface.points) else { return nil }
+                points = fit
                 let config = SCStreamConfiguration()
-                // Capture at the window's *point* size. Matching the content 1:1 guarantees the
-                // whole window fills the canvas on any display — hardcoding a 2× scale letterboxes
-                // the content into a corner on non-Retina (1×) monitors. The controller downscales
-                // into the small preview box anyway, so point resolution is plenty crisp.
-                config.width = max(1, Int(window.frame.width))
-                config.height = max(1, Int(window.frame.height))
+                config.width = dimension(points.width * scale, limit: surface.points.width * surface.scale)
+                config.height = dimension(points.height * scale, limit: surface.points.height * surface.scale)
                 config.showsCursor = false
-
-                let cgImage = try await SCScreenshotManager.captureImage(
-                    contentFilter: filter, configuration: config)
-                completion(NSImage(cgImage: cgImage,
-                                   size: NSSize(width: cgImage.width, height: cgImage.height)))
+                config.scalesToFit = true
+                pixels = try await surface.capture(config)
             } catch {
-                NSLog("FlowerHUD: ScreenCaptureKit window capture failed: \(error.localizedDescription)")
-                completion(nil)
+                if !Task.isCancelled, !(error is CancellationError) { source.reportFailure(error as NSError) }
+                return nil
             }
+        } else {
+            // Nominal resolution is one pixel per point. Never retain the full-size image.
+            guard !Task.isCancelled, let raw = source.legacy(id),
+                  let fit = fitted(CGSize(width: raw.width, height: raw.height)) else { return nil }
+            pixels = raw
+            points = fit
         }
+        guard !Task.isCancelled, pixels.width > 1, pixels.height > 1 else { return nil }
+        let width = dimension(points.width * scale, limit: CGFloat(pixels.width))
+        let height = dimension(points.height * scale, limit: CGFloat(pixels.height))
+        if pixels.width == width && pixels.height == height {
+            return Thumbnail(pixels: pixels, points: points)
+        }
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let small = context.makeImage() else { return nil }
+        return Thumbnail(pixels: small, points: points)
     }
 
-    // MARK: - Legacy fallback (macOS 13)
-
-    private static func legacyImage(windowID: CGWindowID) -> NSImage? {
-        let options: CGWindowImageOption = [.boundsIgnoreFraming, .nominalResolution]
-        guard let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowID, options),
-              cgImage.width > 1, cgImage.height > 1 else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    private static func dimension(_ desired: CGFloat, limit: CGFloat) -> Int {
+        max(1, Int(min(desired, limit).rounded()))
     }
 
-    // MARK: - AXUIElement → CGWindowID
-
-    private static func windowID(for element: AXUIElement) -> CGWindowID? {
-        var id = CGWindowID(0)
-        guard _AXUIElementGetWindow(element, &id) == .success, id != 0 else { return nil }
-        return id
+    private static func fitted(_ size: CGSize) -> CGSize? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return nil }
+        let ratio = min(1, 380 / size.width, 260 / size.height)
+        return CGSize(width: size.width * ratio, height: size.height * ratio)
     }
 
-    // MARK: - Permission
-
-    /// Whether we can capture window pixels. Preflight is non-prompting; if it fails we fire the
-    /// one-time request (which surfaces the system prompt) and report `false` for now. Note macOS
-    /// often keeps returning `false` here until the app is relaunched after the grant.
-    private static func hasScreenRecordingAccess() -> Bool {
-        if CGPreflightScreenCaptureAccess() { return true }
-        _ = CGRequestScreenCaptureAccess()
-        return false
+    @available(macOS 14, *)
+    private static func shareableWindow(_ id: CGWindowID) async throws -> Surface? {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        return Surface(points: window.frame.size, scale: CGFloat(filter.pointPixelScale)) { config in
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
     }
 }
 
-/// Private HIServices SPI: fills `*identifier` with the `CGWindowID` backing an accessibility
-/// window element. Bound directly to the framework symbol via `@_silgen_name`, so no bridging
-/// header is needed under the direct-`swiftc` build.
+// Same AX → CG window bridge used by the original preview.
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement,
                                    _ identifier: UnsafeMutablePointer<CGWindowID>) -> AXError

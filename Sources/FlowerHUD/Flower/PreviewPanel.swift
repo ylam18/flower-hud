@@ -61,7 +61,6 @@ struct PreviewView: View {
         .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
         .padding(Self.shadowPadding)
         .opacity(model.visible ? 1 : 0)
-        .scaleEffect(model.visible ? 1 : 0.92)
-        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: model.visible)
+        .transaction { $0.animation = nil }
     }
 }

@@ -18,11 +18,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         flowerController = FlowerController(itemsProvider: { [store] in store.currentItems },
                                             themeProvider: { [store] in store.theme })
-        flowerController.onSelect = { item in PetalLauncher.run(item) }
+        flowerController.prepareIcons()
+        flowerController.onSelect = { item in
+            // Let the global event tap return before asking another process to act.
+            DispatchQueue.main.async {
+                WindowEnumerator.cancelPendingFocus()
+                PetalLauncher.run(item)
+            }
+        }
 
         triggerMonitor = TriggerMonitor(trigger: store.trigger)
-        triggerMonitor.onPress = { [weak self] in self?.flowerController.show() }
-        triggerMonitor.onRelease = { [weak self] in self?.flowerController.hideAndSelect() }
+        triggerMonitor.onPress = { [weak self] point in self?.flowerController.show(at: point) }
+        triggerMonitor.onRelease = { [weak self] point in self?.flowerController.hideAndSelect(at: point) }
+        triggerMonitor.onMove = { [weak self] point in self?.flowerController.move(to: point) }
+        triggerMonitor.onCancel = { [weak self] in self?.flowerController.cancel() }
 
         // Keep the live monitor in sync when the user rebinds the trigger in Settings.
         store.$trigger

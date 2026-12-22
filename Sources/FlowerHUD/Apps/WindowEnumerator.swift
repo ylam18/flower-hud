@@ -26,45 +26,81 @@ enum WindowEnumerator {
         return NSWorkspace.shared.runningApplications.first { $0.bundleURL == app.url }
     }
 
-    // MARK: - Enumerate windows
+    /// Only the system calls are substitutable. Time limits, filtering, order,
+    /// focus sequencing and the seven-window cap stay in the production path.
+    struct Access {
+        var pid: (AppItem) -> pid_t? = { runningApp(for: $0)?.processIdentifier }
+        var application: (pid_t) -> AXUIElement = AXUIElementCreateApplication
+        var timeout: (AXUIElement, Float) -> AXError = AXUIElementSetMessagingTimeout
+        var read: (AXUIElement, String) -> CFTypeRef? = { element, key in
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+            return value
+        }
+        var activate: (pid_t) -> Void = { pid in
+            NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
+        }
+        var write: (AXUIElement, String, Bool) -> Void = { element, key, value in
+            AXUIElementSetAttributeValue(element, key as CFString, value ? kCFBooleanTrue : kCFBooleanFalse)
+        }
+        var perform: (AXUIElement, String) -> Void = { element, action in
+            AXUIElementPerformAction(element, action as CFString)
+        }
+    }
 
-    /// All standard windows (including minimized) of the app, or `[]` if it isn't running.
-    static func windows(for app: AppItem) -> [OpenWindow] {
-        guard let running = runningApp(for: app) else { return [] }
-        let pid = running.processIdentifier
-        let axApp = AXUIElementCreateApplication(pid)
-        // Don't let an unresponsive target stall the 60fps poll loop that calls us.
-        AXUIElementSetMessagingTimeout(axApp, 0.25)
+    /// Called from the discovery worker. Share one deadline across the entire
+    /// snapshot, including failed reads. AX timeouts apply to one element only.
+    static func windows(for app: AppItem, access: Access = Access()) -> [OpenWindow] {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+        func prepare(_ element: AXUIElement) -> Bool {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0, !Task.isCancelled else { return false }
+            return access.timeout(element, Float(min(remaining, 0.25))) == .success
+        }
 
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
-              let windowList = value as? [AXUIElement] else { return [] }
+        guard !Task.isCancelled, let pid = access.pid(app) else { return [] }
+        let axApp = access.application(pid)
+        guard prepare(axApp),
+              let list = access.read(axApp, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
 
         var result: [OpenWindow] = []
-        for w in windowList {
-            // Keep only standard document/app windows — skip palettes, sheets, dialogs.
-            var subroleRef: CFTypeRef?
-            AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &subroleRef)
-            if let subrole = subroleRef as? String, subrole != (kAXStandardWindowSubrole as String) {
-                continue
-            }
-            // Include minimized windows on purpose; `focus` de-minimizes them on select.
-            var titleRef: CFTypeRef?
-            AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &titleRef)
-            let title = (titleRef as? String).flatMap { $0.isEmpty ? nil : $0 } ?? app.name
-            result.append(OpenWindow(title: title, element: w, pid: pid))
+        for window in list {
+            if result.count == 7 { break }
+            if Task.isCancelled || ProcessInfo.processInfo.systemUptime >= deadline { break }
+            guard prepare(window) else { continue }
+            if let role = access.read(window, kAXSubroleAttribute) as? String,
+               role != kAXStandardWindowSubrole { continue }
+            // Include minimized windows and supply the app name for an untitled window.
+            guard prepare(window) else { continue }
+            let title = access.read(window, kAXTitleAttribute) as? String
+            result.append(OpenWindow(title: title.flatMap { $0.isEmpty ? nil : $0 } ?? app.name,
+                                     element: window, pid: pid))
         }
         return result
     }
 
     // MARK: - Actions
 
-    /// Bring one specific window forward, de-minimizing it first if needed.
-    static func focus(window element: AXUIElement, pid: pid_t) {
-        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
-        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    // An in-flight AX call cannot be withdrawn. Let it finish before the next
+    // window's writes, and skip every remaining step of a superseded selection.
+    private static let focusWork = LatestWork<Void>(maxActive: 1)
+
+    static func cancelPendingFocus() {
+        focusWork.cancel()
+    }
+
+    /// Activate once on main. A slow target must not stall the next gesture.
+    static func focus(window element: AXUIElement, pid: pid_t, access: Access = Access()) {
+        access.activate(pid)
+        focusWork.submit({
+            guard !Task.isCancelled, access.timeout(element, 0.25) == .success,
+                  !Task.isCancelled else { return }
+            access.write(element, kAXMinimizedAttribute, false)
+            guard !Task.isCancelled else { return }
+            access.write(element, kAXMainAttribute, true)
+            guard !Task.isCancelled else { return }
+            access.perform(element, kAXRaiseAction)
+        }, publish: { _ in })
     }
 
     /// Open a new window for the app. If it isn't running, launching it yields a window;

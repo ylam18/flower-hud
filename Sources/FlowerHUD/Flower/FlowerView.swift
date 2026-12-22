@@ -45,6 +45,9 @@ enum FlowerLayout {
 
 /// Observable state the controller pushes into the SwiftUI view.
 final class FlowerModel: ObservableObject {
+    @Published var icons: [PetalIcon] = []
+    var onDraw: ((UUID, UUID?) -> Void)?
+    var session = UUID()
     @Published var items: [PetalItem] = []
     @Published var highlightedIndex: Int?
     @Published var visible: Bool = false
@@ -62,42 +65,64 @@ final class FlowerModel: ObservableObject {
 struct FlowerView: View {
     @ObservedObject var model: FlowerModel
 
+    static let response = 0.14
+    static let damping = 0.72
+
     var body: some View {
+        FlowerRing(model: model, progress: model.visible ? 1 : 0)
+            .animation(.spring(response: Self.response, dampingFraction: Self.damping), value: model.visible)
+    }
+}
+
+/// Only the opening and closing interpolate. Selection follows the current
+/// pointer immediately, without a trail of fading highlights.
+struct FlowerRing: View, Animatable {
+    @ObservedObject var model: FlowerModel
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let icons = model.icons
         ZStack {
-            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                PetalView(item: item, highlighted: model.highlightedIndex == index, theme: model.theme)
+            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, _ in
+                PetalView(iconKind: icons[index], highlighted: model.highlightedIndex == index,
+                          theme: model.theme)
+                    .scaleEffect((0.1 + 0.9 * progress) * (model.highlightedIndex == index ? 1.18 : 1.0))
                     .offset(offset(for: index))
-                    .scaleEffect(model.visible ? (model.highlightedIndex == index ? 1.18 : 1.0) : 0.1)
                     .opacity(ringOpacity(for: index))
             }
 
-            // Drill-down sub-ring: the expanded app's windows + "New Window", fanned outward.
-            if model.expandedIndex != nil {
+            if model.visible, model.expandedIndex != nil {
                 ForEach(Array(model.subItems.enumerated()), id: \.element.id) { index, item in
-                    PetalView(item: item,
-                              highlighted: model.subHighlightedIndex == index,
-                              theme: model.theme,
-                              size: FlowerLayout.subPetalSize)
-                        .offset(subOffset(for: index))
+                    PetalView(iconKind: item.iconKind, highlighted: model.subHighlightedIndex == index,
+                              theme: model.theme, size: FlowerLayout.subPetalSize)
                         .scaleEffect(model.subHighlightedIndex == index ? 1.18 : 1.0)
-                        .transition(.opacity)
+                        .offset(subOffset(for: index))
                 }
+                .transition(.identity)
             }
 
             hubLabel
+
+            if model.visible, let drawn = model.onDraw {
+                let session = model.session
+                let fan = model.subItems.first?.id
+                DrawMarker { drawn(session, fan) }
+                    .id(fan ?? session)
+                    .frame(width: 1, height: 1)
+            }
         }
         .frame(width: FlowerLayout.panelSize, height: FlowerLayout.panelSize)
-        .animation(.spring(response: 0.30, dampingFraction: 0.72), value: model.visible)
-        .animation(.spring(response: 0.22, dampingFraction: 0.7), value: model.highlightedIndex)
-        .animation(.spring(response: 0.26, dampingFraction: 0.74), value: model.expandedIndex)
-        .animation(.spring(response: 0.20, dampingFraction: 0.7), value: model.subHighlightedIndex)
     }
 
     /// While drilled in, fade ring-1 petals other than the anchored app to focus the sub-ring.
     private func ringOpacity(for index: Int) -> Double {
-        guard model.visible else { return 0 }
-        guard let expanded = model.expandedIndex else { return 1 }
-        return index == expanded ? 1 : 0.35
+        guard let expanded = model.expandedIndex else { return progress }
+        return progress * (index == expanded ? 1 : 0.35)
     }
 
     /// The hovered item's name, shown once in the dead-zone center — never overlaps a petal
@@ -144,7 +169,7 @@ struct FlowerView: View {
     /// Convert the math-convention angle into a SwiftUI offset (y grows downward).
     private func offset(for index: Int) -> CGSize {
         let a = FlowerLayout.angle(for: index, count: model.items.count)
-        let r = model.visible ? FlowerLayout.radius : 0
+        let r = progress * FlowerLayout.radius
         return CGSize(width: cos(a) * r, height: -sin(a) * r)
     }
 
@@ -158,7 +183,7 @@ struct FlowerView: View {
 }
 
 private struct PetalView: View {
-    let item: PetalItem
+    let iconKind: PetalIcon
     let highlighted: Bool
     let theme: FlowerTheme
     var size: CGFloat = FlowerLayout.petalSize
@@ -205,7 +230,7 @@ private struct PetalView: View {
     /// App/file icons render as bitmaps; commands render as a tinted SF Symbol.
     @ViewBuilder
     private var icon: some View {
-        switch item.iconKind {
+        switch iconKind {
         case .image(let nsImage):
             Image(nsImage: nsImage)
                 .resizable()
@@ -220,4 +245,27 @@ private struct PetalView: View {
                 .frame(width: size * 0.5, height: size * 0.5)
         }
     }
+}
+
+/// A view tied to the current session or fan, installed in the same native
+/// drawing pass as its petals. SwiftUI body evaluation alone isn't presentation.
+private struct DrawMarker: NSViewRepresentable {
+    let drawn: () -> Void
+
+    final class Marker: NSView {
+        var report: (() -> Void)?
+        override func draw(_ dirtyRect: NSRect) {
+            guard window?.isVisible == true else { return }
+            report?()
+            report = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker {
+        let view = Marker()
+        view.report = drawn
+        return view
+    }
+
+    func updateNSView(_ nsView: Marker, context: Context) {}
 }
