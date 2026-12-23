@@ -520,13 +520,14 @@ private enum FlowerSettings {
         }
     }
 }
-private func makeApp(_ directory: URL, _ name: String, label: String? = nil) throws -> URL {
+private func makeApp(_ directory: URL, _ name: String, label: String? = nil,
+                     packageType: String = "APPL", identifier: String = "test.flower." + UUID().uuidString) throws -> URL {
     let bundle = directory.appendingPathComponent(name + ".app", isDirectory: true)
     let contents = bundle.appendingPathComponent("Contents")
     let executable = contents.appendingPathComponent("MacOS/Fixture")
     try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let info = ["CFBundleName": label ?? name, "CFBundleIdentifier": "test.flower." + UUID().uuidString,
-                "CFBundleExecutable": "Fixture", "CFBundlePackageType": "APPL"]
+    let info = ["CFBundleName": label ?? name, "CFBundleIdentifier": identifier,
+                "CFBundleExecutable": "Fixture", "CFBundlePackageType": packageType]
     try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
     try Data().write(to: executable)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
@@ -603,7 +604,31 @@ private func catalog() throws {
     empty.load()
     waitFor(empty)
     check(empty.filtered.isEmpty)
-    let installed = AppCatalog.Source.installed(includeUser: false).discover { false }
+    let system = AppCatalog.Source.installed(includeUser: false)
+    let installed = system.discover { false }
+    let systemFinder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+    check(installed.filter { $0.url.appLocation == systemFinder.appLocation }.count == 1,
+          "real Finder appears exactly once")
+    let lookalike = try makeApp(root, "Finder", packageType: "FNDR", identifier: "com.apple.finder")
+    check(system.validate(lookalike) == nil, "FNDR outside system Finder is rejected")
+
+    let store = f.store()
+    store.enterItems()
+    let choices = AppCatalog.Source(discover: { _ in installed }, validate: system.validate)
+    let add = AppPicker(source: choices, mode: .add(store.items), apply: store.addApps)
+    waitFor(add)
+    add.query = "Finder"
+    let matches = add.filtered.filter { $0.id == systemFinder.path }
+    check(matches.count == 1)
+    check(!add.drop([lookalike]))
+    add.toggle(matches[0])
+    check(add.checked(matches[0]) && add.confirm())
+    let reopened = f.store()
+    check(reopened.currentItems.map(\.appURL) == [a.url, b.url, systemFinder])
+    let again = AppPicker(source: choices, mode: .add(reopened.currentItems), apply: reopened.addApps)
+    waitFor(again)
+    check(again.inFlower(matches[0]) && !again.drop([systemFinder]))
+    print("PASS real Finder found once, searched, added as an app and reloaded. Duplicate and FNDR lookalike rejected.")
     let safariURL = URL(fileURLWithPath: "/Applications/Safari.app")
     if fm.fileExists(atPath: safariURL.path) {
         check(installed.filter { $0.url.appLocation == safariURL.appLocation }.count == 1)

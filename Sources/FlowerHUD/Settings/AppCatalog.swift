@@ -3,6 +3,8 @@ import AppKit
 /// Only the picker owns a catalog. The queue is shared so a slow filesystem
 /// cannot fan out unbounded scans as popovers are opened and dismissed.
 final class AppCatalog {
+    private static let finderPath = "/System/Library/CoreServices/Finder.app"
+
     typealias Discover = (_ cancelled: () -> Bool) -> [AppItem]
     struct Source {
         let discover: Discover
@@ -15,7 +17,7 @@ final class AppCatalog {
             }
             let locations = Locations(roots: roots,
                                       cryptex: URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications"),
-                                      finder: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+                                      finder: URL(fileURLWithPath: finderPath))
             return Source(discover: locations.scan, validate: Locations.application)
         }
     }
@@ -34,8 +36,11 @@ final class AppCatalog {
                   url.pathExtension.lowercased() == "app" else { return nil }
             let resolved = url.resolvingSymlinksInPath()
             guard resolved.pathExtension.lowercased() == "app",
-                  let bundle = Bundle(url: resolved),
-                  bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
+                  let bundle = Bundle(url: resolved) else { return nil }
+            let type = bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String
+            // Finder uses its own package type. Only accept it at the system bundle.
+            let isFinder = type == "FNDR" && resolved.path == finderPath && bundle.bundleIdentifier == "com.apple.finder"
+            guard type == "APPL" || isFinder,
                   (bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool) != true,
                   let executable = bundle.executableURL,
                   FileManager.default.isExecutableFile(atPath: executable.path),
