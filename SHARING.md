@@ -3,20 +3,27 @@
 Flower is a menu-bar app: hold a trigger (a side mouse button by default), a ring
 of your apps blooms around the cursor, and releasing over one opens it.
 
-It's a small app shared directly (not from the App Store), so macOS needs you to
-OK it once. Two steps:
+It's a small app shared directly (not from the App Store) and not notarized by Apple,
+so macOS blocks it until you allow it once. Two steps:
 
 ### 1. Run the installer
-Unzip `Flower.zip`. Inside the **Flower** folder, double-click
-**Install Flower.command**.
+1. [Download Flower](https://github.com/ylam18/flower-hud/releases/latest/download/Flower.zip)
+   and unzip it. Inside the **Flower** folder, double-click **Install Flower.command**.
+2. macOS says it can't check the file. Close the message.
+3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**,
+   then enter your password. The button stays for about an hour after the block. If it's
+   gone, double-click the installer again.
 
-macOS shows a one-time *"downloaded from the Internet — open?"* box the first time —
-click **Open**. The installer moves Flower into your Applications folder, clears the
-download flag for you, and launches it. A 🌸 icon appears in your menu bar.
+The installer copies Flower into your Applications folder and opens it. A 🌸 icon appears
+in your menu bar. macOS may also ask to let Terminal use your Downloads folder: allow it,
+because the installer runs from there.
 
-> This replaces the old copy-into-Applications + Terminal step. The installer does
-> the `xattr` quarantine cleanup itself, so Flower won't get the bogus "damaged"
-> error.
+The exact wording can differ between macOS versions.
+
+> **Updating:** choose **Quit Flower** from its menu-bar icon, then download the new version
+> and run its installer the same way. If the trigger stops working afterwards, quit Flower,
+> remove it from **System Settings → Privacy & Security → Accessibility**, then open it from
+> Applications and allow it again.
 
 ### 2. Grant the permissions Flower asks for
 On first launch a **Welcome to Flower** window walks you through two permissions,

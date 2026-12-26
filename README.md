@@ -10,18 +10,20 @@ list you see. Changes in Flower leave your Dock alone.
 
 ## Download & install
 
-The ready-to-run app is committed to this repo as **`Flower.zip`** — no build tools needed,
-just download it straight from here:
+**[Download Flower for Mac](https://github.com/ylam18/flower-hud/releases/latest/download/Flower.zip)**
+(macOS 13 or later, Apple Silicon and Intel).
 
-1. In the file list at the top of this repo, click **`Flower.zip`**, then **Download raw file**.
-2. Unzip it. Inside the **Flower** folder, double-click **Install Flower.command**.
-3. macOS shows a one-time *"downloaded from the Internet — open?"* prompt — click **Open**.
-   The installer copies Flower into your Applications folder, clears the download-quarantine
-   flag, and launches it. A 🌸 icon appears in your menu bar.
+Flower is not notarized by Apple, so macOS blocks the installer the first time. You allow it once:
 
-Flower is shared directly (not via the App Store) and is ad-hoc signed, not notarized — that
-single "Open" click is expected and only happens once. See **[SHARING.md](SHARING.md)** for the
-full walkthrough, including the permissions Flower requests on first launch.
+1. Unzip the download. Inside the **Flower** folder, double-click **Install Flower.command**.
+   When macOS blocks it, close the message.
+2. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**, then
+   enter your password. The button stays for about an hour after the block.
+3. The installer copies Flower into your Applications folder and opens it. A 🌸 icon appears in
+   your menu bar. Allow **Accessibility** when Flower asks.
+
+The exact wording can differ between macOS versions. See **[SHARING.md](SHARING.md)** for the full
+walkthrough, including permissions and updates.
 
 ## Build from source (developers)
 
@@ -85,7 +87,7 @@ For Intel: `ARCH=x86_64 ./build.sh`. To rebuild the shareable `Flower.zip` (univ
   from Accessibility. The first hover triggers the one-time system prompt; grant it and previews
   appear. Minimized/off-screen windows have no capturable image, so they simply show no preview.
 - **Not sandboxed.** Reading the Dock and installing a global event tap both preclude the App
-  Store sandbox. Fine for personal use; sharing the app would require notarization.
+  Store sandbox. The download is not notarized, so macOS asks people to allow it once.
 - **Trigger choice matters.** The bound key/button is *consumed* while held (so it doesn't also
   type or click). Avoid binding a primary mouse button or a common typing key — a side button or
   an unused key is ideal.
